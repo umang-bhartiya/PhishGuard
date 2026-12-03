@@ -9,7 +9,6 @@ from sklearn.impute import SimpleImputer
 from sklearn.preprocessing import RobustScaler, FunctionTransformer
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler, OneHotEncoder
-from imblearn.over_sampling import RandomOverSampler
 
 from src.constant import *
 from src.exception import CustomException
@@ -49,7 +48,12 @@ class DataTransformation:
         Revisions   :   moved setup to cloud
         """
         try:
-            raw_files = os.listdir(valid_data_dir)
+            raw_files = sorted(
+                filename for filename in os.listdir(valid_data_dir)
+                if filename.lower().endswith(".csv")
+            )
+            if not raw_files:
+                raise ValueError(f"No validated CSV files found in {valid_data_dir}")
             csv_data = []
             for filename in raw_files:
                 data = pd.read_csv(os.path.join(valid_data_dir, filename))
@@ -83,15 +87,15 @@ class DataTransformation:
         try:
             dataframe = self.get_merged_batch_data(valid_data_dir=self.valid_data_dir)
             dataframe = self.utils.remove_unwanted_spaces(dataframe)
+            dataframe = dataframe.drop_duplicates().reset_index(drop=True)
             dataframe.replace('?', np.NaN, inplace=True)  # replacing '?' with NaN values for imputation
 
             X = dataframe.drop(columns=TARGET_COLUMN)
             y = np.where(dataframe[TARGET_COLUMN] == -1, 0, 1)  # replacing the values of the target column
 
-            sampler = RandomOverSampler()
-            x_sampled, y_sampled = sampler.fit_resample(X, y)
-
-            X_train, X_test, y_train, y_test = train_test_split(x_sampled, y_sampled, test_size=0.2)
+            X_train, X_test, y_train, y_test = train_test_split(
+                X, y, test_size=0.2, random_state=42, stratify=y
+            )
 
             preprocessor = SimpleImputer(strategy='most_frequent')
 

@@ -1,3 +1,4 @@
+import hmac
 from flask import Flask, render_template, jsonify, request, send_file
 from src.exception import CustomException
 from src.logger import logging as lg
@@ -7,15 +8,23 @@ from src.pipeline.train_pipeline import TrainingPipeline
 from src.pipeline.predict_pipeline import PredictionPipeline
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024
 
 @app.route("/")
 def home():
     return jsonify("home")
 
 
-@app.route("/train")
+@app.route("/train", methods=["POST"])
 def train_route():
     try:
+        training_token = os.getenv("TRAINING_TOKEN")
+        if not training_token:
+            return jsonify({"error": "Training endpoint is disabled; configure TRAINING_TOKEN."}), 503
+        provided_token = request.headers.get("Authorization", "")
+        if not hmac.compare_digest(provided_token, f"Bearer {training_token}"):
+            return jsonify({"error": "Unauthorized."}), 401
+
         train_pipeline = TrainingPipeline()
         train_pipeline.run_pipeline()
 
@@ -46,4 +55,8 @@ def predict():
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=8080, debug= True)
+    app.run(
+        host=os.getenv("HOST", "127.0.0.1"),
+        port=int(os.getenv("PORT", "8080")),
+        debug=os.getenv("FLASK_DEBUG", "false").lower() == "true",
+    )

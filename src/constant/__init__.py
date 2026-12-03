@@ -1,8 +1,8 @@
 from datetime import datetime
 import os
 
-AWS_S3_BUCKET_NAME = "sensorpw"
-MONGO_DATABASE_NAME = "phising"
+AWS_S3_BUCKET_NAME = os.getenv("AWS_S3_BUCKET_NAME", "sensorpw")
+MONGO_DATABASE_NAME = os.getenv("MONGO_DATABASE_NAME", "phising")
 
 TARGET_COLUMN = "Result"
 

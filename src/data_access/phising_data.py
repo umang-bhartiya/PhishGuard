@@ -24,6 +24,8 @@ class PhisingData:
 
             self.database_name = database_name
             self.mongo_url = os.getenv("MONGO_DB_URL")
+            if not self.mongo_url:
+                raise ValueError("Environment variable MONGO_DB_URL is not set.")
 
         except Exception as e:
             raise CustomException(e, sys)

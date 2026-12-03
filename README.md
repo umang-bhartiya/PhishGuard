@@ -26,15 +26,15 @@ The training pipeline:
 
 1. Connects to MongoDB and exports each collection to `artifacts/<run timestamp>/data_ingestion/`.
 2. Checks each input file against `config/training_schema.json`.
-3. Merges validated CSV files, replaces `?` with missing values, and imputes missing feature values with the most frequent value.
-4. Oversamples the classes, splits the data into training and test partitions, and compares Gaussian Naive Bayes, XGBoost, and Logistic Regression classifiers.
-5. Tunes the initially best model using the parameter grid in `config/model.yaml`, saves a model artifact, and uploads it to the configured S3 bucket as `model.pkl`.
+3. Merges validated CSV files, trims whitespace, removes exact duplicate rows, replaces `?` with missing values, and imputes missing feature values with the most frequent value.
+4. Splits the data into training and test partitions and compares Gaussian Naive Bayes, XGBoost, and Logistic Regression classifiers using five-fold cross-validation on training data.
+5. Tunes the selected model using the parameter grid in `config/model.yaml`, oversamples only the training partition for final fitting, evaluates once on the held-out test data, saves a model artifact, and uploads it to S3 as `model.pkl`.
 
 The model represents phishing as class `0` (source label `-1`) and safe as class `1` (source label `1`).
 
 ### Prediction
 
-The Flask app serves an upload page at `/predict`. Upload a CSV containing the 30 feature columns described below. The prediction pipeline loads `model.pkl` from S3, appends a `Result` column containing `phising` or `safe`, and returns the resulting CSV as a download. The output file is also written to `predictions/predicted_file.csv` and is overwritten by the next prediction.
+The Flask app serves an upload page at `/predict`. Upload a CSV containing the 30 feature columns described below. The prediction pipeline checks the input schema and numeric feature values, loads `model.pkl` from S3, appends a `Result` column containing `phising` or `safe`, and returns the resulting CSV as a download. Uploads are limited to 16 MiB. The output file is also written to `predictions/predicted_file.csv` and is overwritten by the next prediction.
 
 ## Dataset and input format
 
@@ -109,10 +109,11 @@ python -m pip install -r requirements.txt
 ```
 
 `requirements.txt` installs the project in editable mode via `-e .`.
+It also pins the core numerical, dataframe, scikit-learn, imbalanced-learn, and YAML packages imported directly by the project.
 
 ## Configuration
 
-Set secrets in your environment or a local, untracked `.env` file. **Never commit real credentials.** The MongoDB upload notebook reads the connection string from `MONGO_DB_URL`. The application’s MongoDB helper also expects this variable.
+Set secrets in your environment for local runs, or provide a local, untracked `.env` file to Docker with `--env-file`. The Python app does not load `.env` automatically. **Never commit real credentials.** The MongoDB upload notebook reads the connection string from `MONGO_DB_URL`. The application’s MongoDB helper also expects this variable.
 
 ```powershell
 # PowerShell; replace the placeholder locally
@@ -124,9 +125,19 @@ $env:MONGO_DB_URL = "<your MongoDB connection string>"
 export MONGO_DB_URL="<your MongoDB connection string>"
 ```
 
+The `/train` endpoint also requires a private bearer token. Set it before starting the server:
+
+```powershell
+$env:TRAINING_TOKEN = "<a long random token>"
+```
+
+```bash
+export TRAINING_TOKEN="<a long random token>"
+```
+
 For AWS, configure credentials using your normal AWS credentials provider (for example, an AWS profile or environment variables) and ensure the identity can read and write the model object in the bucket configured by `AWS_S3_BUCKET_NAME` in `src/constant/__init__.py`. The current code uses bucket name `sensorpw` and object key `model.pkl`.
 
-The current `DockerFile` copies a local `.env` file into the image. Create that file locally before building, do not commit it, and consider changing the Docker setup to pass secrets at runtime instead of baking them into an image.
+The Dockerfile does not copy `.env` into the image. Supply environment variables directly or pass a local, untracked `.env` with Docker's `--env-file` option when starting the container.
 
 ## Run the web application
 
@@ -141,13 +152,20 @@ The Flask development server listens on port `8080`:
 - `GET /` returns a small JSON home response.
 - `GET /predict` displays the CSV upload form.
 - `POST /predict` processes the uploaded CSV and returns the predicted file.
-- `GET /train` starts the training pipeline.
+- `POST /train` starts the training pipeline only when `TRAINING_TOKEN` is configured and the request includes `Authorization: Bearer <TRAINING_TOKEN>`.
 
-The server currently runs with Flask debug mode enabled and binds to `0.0.0.0`. This is suitable only for local experimentation; do not expose it to an untrusted network.
+The default local host is `127.0.0.1`; debug mode is off by default. Configure `HOST`, `PORT`, or `FLASK_DEBUG` only when needed. The Docker image sets `HOST=0.0.0.0` so the container port can be published.
 
 ## Train a model
 
-Training is started by the `/train` route. The pipeline reads collections from the MongoDB database named `phising` (see `src/constant/__init__.py`), exports them to a timestamped artifacts directory, validates data, trains and tunes a classifier, and uploads the model to S3.
+Training is started by an authenticated `POST /train` request. Set `TRAINING_TOKEN` in the app environment, then send it as a bearer token:
+
+```bash
+curl -X POST http://localhost:8080/train \
+  -H "Authorization: Bearer $TRAINING_TOKEN"
+```
+
+The endpoint returns `503` if no token is configured and `401` if the supplied token is incorrect. The pipeline reads collections from the MongoDB database named `phising` by default (override with `MONGO_DATABASE_NAME`), exports them to a timestamped artifacts directory, validates data, trains and tunes a classifier, and uploads the model to S3.
 
 The data upload notebook is `upload_data_to_db/mongodbupload.ipynb`. It expects the CSV in `upload_data_to_db/` and obtains its MongoDB connection string from `MONGO_DB_URL`.
 
@@ -164,27 +182,27 @@ Training requires:
 3. Select a CSV with the 30 feature columns and no `Result` column.
 4. Submit the form and save the returned `predicted_file.csv`.
 
-Prediction requires AWS credentials with read access to `sensorpw/model.pkl`. The checked-in root-level `model.pkl` is not used by the current prediction route: it downloads the model from S3 each time. If S3 is unavailable or the object is missing, prediction will fail.
+Prediction requires AWS credentials with read access to `<AWS_S3_BUCKET_NAME>/model.pkl`. The default bucket is `sensorpw`; override it with `AWS_S3_BUCKET_NAME`. The checked-in root-level `model.pkl` is not used by the current prediction route: it downloads the model from S3 for each request. If S3 is unavailable or the object is missing, prediction will fail.
 
 ## Run with Docker
 
-The current Dockerfile uses Python 3.8 and expects a `.env` file in the build context:
+The Dockerfile uses Python 3.8. Build the image, then provide secrets to the container at runtime. For example, create a local `.env` file with `MONGO_DB_URL`, `TRAINING_TOKEN`, and any needed AWS environment variables; keep it untracked:
 
 ```bash
-docker build -t phishguard .
+docker build -f DockerFile -t phishguard .
 docker run --rm -p 8080:8080 --env-file .env phishguard
 ```
 
-Because the Dockerfile also copies `.env` into the image, credentials can become part of the image layers. For anything beyond local experimentation, remove that `COPY .env .env` instruction and provide secrets only at runtime.
+The container listens on port `8080`. The `.dockerignore` excludes `.env`, so it is not sent in the build context.
 
 ## Implementation notes and limitations
 
-- `src/components/data_validation.py` imports `Path` from `env.Lib.pathlib`, which refers to a local virtual-environment path rather than Python’s standard library. A clean install may fail while importing the Flask app until this is corrected to `from pathlib import Path`.
-- The validation code checks the filename, column count, and whether a full column is empty. It reads the declared column schema but does not currently enforce column names or declared types.
-- Oversampling currently happens **before** the train/test split in `src/components/data_transformation.py`. Duplicated samples may therefore appear in both partitions and make the reported test accuracy overly optimistic.
-- The model trainer chooses the initial model based on test accuracy, then tunes it with cross-validation on training data. The reported score is accuracy, not a complete evaluation of phishing detection quality.
-- The `/train` route uses GET and has no authentication. The prediction route has no explicit upload size limit or robust schema validation. Do not expose these endpoints publicly as-is.
-- `app.py` enables Flask debug mode. Use a production WSGI server and disable debug mode before deployment.
+- The validation code checks the timestamped CSV filename, exact column names and order, and whether a full column is empty. Declared value types are not checked during training validation.
+- The prediction route checks required columns, rejects unexpected or duplicate columns, converts features to numeric values, and limits upload size. It does not authenticate prediction requests.
+- The training route now requires a bearer token and only accepts POST requests. Keep `TRAINING_TOKEN` private and use TLS if the app is accessed over a network.
+- Exact duplicate rows are removed before splitting, model selection uses cross-validation only on the training partition, and oversampling happens only for final training. The held-out test partition is used once for final accuracy.
+- Accuracy alone is not a complete evaluation of phishing detection quality. For deployment, also review precision, recall, F1, calibration, and false-negative rates.
+- The included Flask server is a development server. Use a production WSGI server for deployment.
 - The GitHub Actions workflow currently contains placeholder lint and test steps; it does not run a real automated test suite.
 - The Dockerfile and some dependency pins are legacy and may need updates for current platforms.
 

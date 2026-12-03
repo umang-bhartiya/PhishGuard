@@ -4,5 +4,9 @@ predictions/
 logs/
 notebooks/
 env/
+.env
+.env.*
+!.env.example
+__pycache__/
+*.py[cod]
 LICENSE
-README.md

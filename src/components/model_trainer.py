@@ -6,9 +6,9 @@ import numpy as np
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score
 from sklearn.naive_bayes import GaussianNB
-from sklearn.compose import ColumnTransformer
 from xgboost import XGBClassifier
-from sklearn.model_selection import GridSearchCV, train_test_split
+from sklearn.model_selection import GridSearchCV, cross_val_score
+from imblearn.over_sampling import RandomOverSampler
 from src.constant import *
 from src.exception import CustomException
 from src.logger import logging
@@ -26,7 +26,7 @@ class ModelTrainerConfig:
 
 
 class VisibilityModel:
-    def __init__(self, preprocessing_object: ColumnTransformer, trained_model_object):
+    def __init__(self, preprocessing_object, trained_model_object):
         self.preprocessing_object = preprocessing_object
 
         self.trained_model_object = trained_model_object
@@ -66,48 +66,29 @@ class ModelTrainer:
             "LogisticRegression": LogisticRegression()
         }
 
-    def evaluate_models(self,
-                        X_train,
-                        X_test,
-                        y_train,
-                        y_test,
-                        models):
+    def evaluate_models(self, X_train, y_train, models):
         try:
 
             report = {}
 
             for i in range(len(list(models))):
                 model = list(models.values())[i]
-
-                model.fit(X_train, y_train)  # Train model
-
-                y_train_pred = model.predict(X_train)
-
-                y_test_pred = model.predict(X_test)
-
-                train_model_score = accuracy_score(y_train, y_train_pred)
-
-                test_model_score = accuracy_score(y_test, y_test_pred)
-
-                report[list(models.keys())[i]] = test_model_score
+                scores = cross_val_score(
+                    model, X_train, y_train, cv=5, scoring="accuracy", n_jobs=-1
+                )
+                report[list(models.keys())[i]] = float(scores.mean())
 
             return report
 
         except Exception as e:
             raise CustomException(e, sys)
 
-    def get_best_model(self,
-                       x_train: np.array,
-                       y_train: np.array,
-                       x_test: np.array,
-                       y_test: np.array):
+    def get_best_model(self, x_train: np.array, y_train: np.array):
         try:
 
             model_report: dict = self.evaluate_models(
-                x_train=x_train,
+                X_train=x_train,
                 y_train=y_train,
-                x_test=x_test,
-                y_test=y_test,
                 models=self.models
             )
 
@@ -164,7 +145,7 @@ class ModelTrainer:
                                y_test,
                                preprocessor_path):
         try:
-            logging.info(f"Splitting training and testing input and target feature")
+            logging.info("Selecting and tuning the model using the training partition")
 
             logging.info(f"Extracting model config file path")
 
@@ -175,8 +156,7 @@ class ModelTrainer:
             model_report: dict = self.evaluate_models(
                 X_train=x_train,
                 y_train=y_train,
-                X_test=x_test,
-                y_test=y_test, models=self.models)
+                models=self.models)
 
             ## To get best model score from dict
             best_model_score = max(sorted(model_report.values()))
@@ -196,14 +176,19 @@ class ModelTrainer:
                 y_train=y_train
             )
 
-            best_model.fit(x_train, y_train)
+            sampler = RandomOverSampler(random_state=42)
+            resampled_x_train, resampled_y_train = sampler.fit_resample(x_train, y_train)
+            best_model.fit(resampled_x_train, resampled_y_train)
             y_pred = best_model.predict(x_test)
             best_model_score = accuracy_score(y_test, y_pred)
 
             print(f"best model name {best_model_name} and score: {best_model_score}")
 
-            if best_model_score < 0.5:
-                raise Exception("No best model found with an accuracy greater than the threshold 0.6")
+            if best_model_score < self.model_trainer_config.expected_accuracy:
+                raise Exception(
+                    "No best model found with an accuracy greater than the "
+                    f"configured threshold {self.model_trainer_config.expected_accuracy}"
+                )
 
             logging.info(f"Best found model on both training and testing dataset")
 

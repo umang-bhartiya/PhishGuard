@@ -6,7 +6,7 @@ import os
 import shutil
 import json
 
-from env.Lib.pathlib import Path
+from pathlib import Path
 from src.constant import *
 from src.exception import CustomException
 from src.logger import logging
@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 LENGTH_OF_DATE_STAMP_IN_FILE = 8
 LENGTH_OF_TIME_STAMP_IN_FILE = 6
-NUMBER_OF_COLUMNS = 11
+NUMBER_OF_COLUMNS = 31
 
 
 @dataclass
@@ -55,6 +55,10 @@ class DataValidation:
             LengthOfTimeStampInFile = dic['LengthOfTimeStampInFile']
             column_names = dic['ColName']
             number_of_columns = dic['NumberofColumns']
+            if len(column_names) != number_of_columns:
+                raise ValueError(
+                    "Training schema NumberofColumns does not match the declared columns."
+                )
 
             return LengthOfDateStampInFile, LengthOfTimeStampInFile, column_names, number_of_columns
 
@@ -78,23 +82,14 @@ class DataValidation:
         try:
 
             file_name = os.path.basename(file_path)
-            regex = "['phising']+['\_'']+[\d_]+[\d]+\.csv"
-
-            if re.match(regex, file_name):
-                splitAtDot = re.split('.csv', file_name)
-                splitAtDot = (re.split('_', splitAtDot[0]))
-                filename_validation_status = len(splitAtDot[1]) == length_of_date_stamp and len(
-                    splitAtDot[2]) == length_of_time_stamp
-            else:
-                filename_validation_status = False
-
-            return filename_validation_status
+            pattern = rf"[A-Za-z]+_(\d{{{length_of_date_stamp}}})_(\d{{{length_of_time_stamp}}})\.csv"
+            return re.fullmatch(pattern, file_name, flags=re.IGNORECASE) is not None
 
         except Exception as e:
             raise CustomException(e, sys)
 
     def validate_no_of_columns(self, file_path: str,
-                               schema_no_of_columns: int) -> bool:
+                               schema_column_names) -> bool:
         """
             Method Name :   validate_column_columns
             Description :   This method validates the number of columns for a particular raw file
@@ -108,9 +103,7 @@ class DataValidation:
 
         try:
             dataframe = pd.read_csv(file_path)
-            column_length_validation_status = len(dataframe.columns) == schema_no_of_columns
-
-            return column_length_validation_status
+            return list(dataframe.columns) == list(schema_column_names)
 
         except Exception as e:
             raise CustomException(e, sys)
@@ -161,7 +154,11 @@ class DataValidation:
         """
 
         try:
-            raw_batch_files_names = os.listdir(self.raw_data_store_dir)
+            raw_batch_files_names = [
+                name for name in os.listdir(self.raw_data_store_dir)
+                if name.lower().endswith(".csv")
+                and os.path.isfile(os.path.join(self.raw_data_store_dir, name))
+            ]
             raw_batch_files_paths = [os.path.join(self.raw_data_store_dir, raw_batch_file_name) for raw_batch_file_name
                                      in raw_batch_files_names]
             return raw_batch_files_paths
@@ -185,8 +182,10 @@ class DataValidation:
 
         try:
             os.makedirs(dest_path, exist_ok=True)
-            if os.path.basename(src_path) not in os.listdir(dest_path):
-                shutil.move(src_path, dest_path)
+            destination = os.path.join(dest_path, os.path.basename(src_path))
+            if os.path.exists(destination):
+                os.remove(destination)
+            shutil.move(src_path, destination)
         except Exception as e:
             raise CustomException(e, sys)
 
@@ -217,7 +216,7 @@ class DataValidation:
                 )
                 column_length_validation_status = self.validate_no_of_columns(
                     raw_file_path,
-                    schema_no_of_columns=no_of_column)
+                    schema_column_names=column_names.keys())
 
                 missing_value_validation_status = self.validate_missing_values_in_whole_column(raw_file_path)
 
